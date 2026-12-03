@@ -155,7 +155,12 @@ def _make_id_token(sub: str, client_id: str, nonce: str | None, extra_claims: di
     return jwt.encode({"alg": "RS256", "kid": key.kid}, payload, key)
 
 
-def _make_access_token(sub: str, scope: str) -> str:
+def _audience(requested: str | None) -> str | None:
+    """The requested API audience, else DEFAULT_AUDIENCE (Auth0's tenant default)."""
+    return requested or os.environ.get("DEFAULT_AUDIENCE") or None
+
+
+def _make_access_token(sub: str, scope: str, audience: str | None = None) -> str:
     key = _signing_key()
     now = _now()
     payload = {
@@ -165,6 +170,9 @@ def _make_access_token(sub: str, scope: str) -> str:
         "exp": now + ACCESS_TOKEN_TTL,
         "scope": scope,
     }
+    aud = _audience(audience)
+    if aud:
+        payload["aud"] = aud
     return jwt.encode({"alg": "RS256", "kid": key.kid}, payload, key)
 
 
@@ -187,7 +195,9 @@ def _is_allowed_redirect_uri(redirect_uri: str) -> bool:
     return scheme in ("http", "https") or "." in scheme
 
 
-def _issue_auth_code(sub: str, client_id: str, redirect_uri: str, state: str, nonce: str, scope: str) -> str | None:
+def _issue_auth_code(
+    sub: str, client_id: str, redirect_uri: str, state: str, nonce: str, scope: str, audience: str = ""
+) -> str | None:
     """Mint a one-time code and return the relying-party redirect URL, or None if redirect_uri is invalid."""
     if not _is_allowed_redirect_uri(redirect_uri):
         return None
@@ -200,6 +210,7 @@ def _issue_auth_code(sub: str, client_id: str, redirect_uri: str, state: str, no
         "redirect_uri": redirect_uri,
         "nonce": nonce or None,
         "scope": scope,
+        "audience": audience or None,
         "exp": _now() + AUTH_CODE_TTL,
     }
 
@@ -295,6 +306,7 @@ def authorize():
                 request.args.get("state", ""),
                 request.args.get("nonce", ""),
                 request.args.get("scope", "openid"),
+                request.args.get("audience", ""),
             )
             if location is None:
                 return jsonify({"error": "invalid_redirect_uri"}), 400
@@ -349,7 +361,9 @@ def authorize_submit():
     session.permanent = True
     session[LOGIN_SESSION_KEY] = sub
 
-    location = _issue_auth_code(sub, client_id, redirect_uri, state, nonce, scope)
+    location = _issue_auth_code(
+        sub, client_id, redirect_uri, state, nonce, scope, request.form.get("audience", "")
+    )
     if location is None:
         return jsonify({"error": "invalid_redirect_uri"}), 400
     return redirect(location)
@@ -413,7 +427,7 @@ def token():
         id_token = _make_id_token(
             sub, code_data["client_id"], code_data["nonce"], extra
         )
-        access_token = _make_access_token(sub, scope)
+        access_token = _make_access_token(sub, scope, code_data.get("audience"))
 
         body = {
             "access_token": access_token,
@@ -428,6 +442,7 @@ def token():
                 "sub": sub,
                 "client_id": code_data["client_id"],
                 "scope": scope,
+                "audience": code_data.get("audience"),
             }
             body["refresh_token"] = refresh_token
         response = jsonify(body)
@@ -457,7 +472,7 @@ def _refresh_token_grant(params):
 
     return jsonify(
         {
-            "access_token": _make_access_token(sub, scope),
+            "access_token": _make_access_token(sub, scope, token_data.get("audience")),
             "token_type": "Bearer",
             "expires_in": ACCESS_TOKEN_TTL,
             "id_token": _make_id_token(sub, token_data["client_id"], None, extra),
