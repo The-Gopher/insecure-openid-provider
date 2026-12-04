@@ -906,3 +906,48 @@ class TestUserSourceWiring:
         assert isinstance(source.sources[0], CSVUserSource)
         assert isinstance(source.sources[1], HTTPUserSource)
         assert source.sources[1].url == "http://stub.local/users"
+
+
+# ---------------------------------------------------------------------------
+# Access token audience (Auth0 puts the API audience in `aud`)
+# ---------------------------------------------------------------------------
+
+def _access_token_after(client, data):
+    resp = client.post("/authorize", data={**_AUTHORIZE_PARAMS, "sub": "alice", **data})
+    code = urllib.parse.parse_qs(urllib.parse.urlparse(resp.headers["Location"]).query)["code"][0]
+    token = client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": _AUTHORIZE_PARAMS["redirect_uri"],
+            "client_id": _AUTHORIZE_PARAMS["client_id"],
+        },
+    ).get_json()
+    return token
+
+
+class TestAccessTokenAudience:
+    def test_requested_audience_is_the_aud(self, client):
+        token = _access_token_after(client, {"audience": "https://api.example/"})
+        assert _decode_jwt_payload(token["access_token"])["aud"] == "https://api.example/"
+
+    def test_default_audience_when_none_requested(self, client, monkeypatch):
+        monkeypatch.setenv("DEFAULT_AUDIENCE", "https://default.example/")
+        token = _access_token_after(client, {})
+        assert _decode_jwt_payload(token["access_token"])["aud"] == "https://default.example/"
+
+    def test_no_aud_without_a_request_or_default(self, client, monkeypatch):
+        monkeypatch.delenv("DEFAULT_AUDIENCE", raising=False)
+        token = _access_token_after(client, {})
+        assert "aud" not in _decode_jwt_payload(token["access_token"])
+
+    def test_refresh_keeps_the_audience(self, client):
+        token = _access_token_after(
+            client, {"audience": "https://api.example/", "scope": "openid offline_access"}
+        )
+        refreshed = client.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": token["refresh_token"]},
+        ).get_json()
+        assert _decode_jwt_payload(refreshed["access_token"])["aud"] == "https://api.example/"

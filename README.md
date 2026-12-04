@@ -20,3 +20,15 @@ its host as the Auth0 domain:
 
 The SDKs check that the id token's `iss` is `https://<domain>/`, so set `ISSUER` to the host the
 app is configured with.
+
+## Access token audience
+
+Auth0 puts the API audience in the access token's `aud` claim. APIs that check `aud` refuse a token
+without it. This provider sets `aud` as follows:
+
+- The `audience` parameter on `/authorize` is the access token's `aud`.
+- When `/authorize` has no `audience`, the `DEFAULT_AUDIENCE` environment variable is the `aud`.
+  This is the same as an Auth0 tenant's default audience.
+- When neither is set, the access token has no `aud`.
+
+A refresh keeps the audience of the original login.
